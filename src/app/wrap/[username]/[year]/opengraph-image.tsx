@@ -1,5 +1,5 @@
 import { ImageResponse } from "next/og";
-import { createClient } from "@/lib/supabase/server";
+import { createClient } from "@/lib/supabase/client";
 import { C, OG_SIZE, ogOptions, OgLine, OgMark } from "@/lib/og";
 import type { PublicWrap } from "@/lib/wrap";
 
@@ -9,12 +9,11 @@ export const contentType = "image/png";
 
 export default async function Image({ params }: { params: Promise<{ username: string; year: string }> }) {
   const { username, year } = await params;
-  const supabase = await createClient();
-  const { data } = await supabase.rpc("gw_get_wrap", { p_login: username, p_year: Number(year) });
+  const { data } = await createClient().rpc("gw_get_wrap", { p_login: username, p_year: Number(year) });
   const wrap = data as PublicWrap | null;
 
-  // Only published wraps get a personal card; anything else gets the generic one.
-  if (!wrap?.published) {
+  // Finished wraps get a personal card; anything else gets the generic one.
+  if (!wrap) {
     return new ImageResponse(
       (
         <div style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column", justifyContent: "space-between", background: C.bg, padding: 72 }}>

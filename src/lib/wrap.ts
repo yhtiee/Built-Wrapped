@@ -15,14 +15,14 @@ export type WrapStatus =
   | "ready"
   | "failed";
 
-export interface MyWrap {
+/** A wrap's status (gw_wrap_status). */
+export interface WrapState {
   id: string;
   login: string;
   year: number;
   status: WrapStatus;
   progress: Partial<Progress>;
   error: string | null;
-  published: boolean;
   updatedAt: string;
   finishedAt: string | null;
   hasResult: boolean;
@@ -33,8 +33,6 @@ export interface PublicWrap {
   login: string;
   year: number;
   status: WrapStatus;
-  published: boolean;
-  isOwner: boolean;
   finishedAt: string | null;
   result: WrapResult;
 }
@@ -91,3 +89,6 @@ export function sceneData(progress: Partial<Progress> | null | undefined): Scene
   if (m) out.count = Number(m[1]);
   return out;
 }
+
+/** GitHub login rules: 1-39 chars, alphanumeric or single hyphens, no leading/trailing hyphen. */
+export const GITHUB_LOGIN = /^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i;

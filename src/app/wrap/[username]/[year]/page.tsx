@@ -3,9 +3,9 @@ import { headers } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ReelPlayer } from "@/components/reel/ReelPlayer";
-import { OwnerBar, OwnerOutro } from "@/components/wrap/OwnerActions";
+import { ShareBar, ShareOutro } from "@/components/wrap/ShareActions";
 import { WrapList } from "@/components/wrap/WrapList";
-import { createClient } from "@/lib/supabase/server";
+import { createClient } from "@/lib/supabase/client";
 import type { PublicWrap } from "@/lib/wrap";
 
 type Props = { params: Promise<{ username: string; year: string }> };
@@ -14,8 +14,7 @@ async function getWrap({ params }: Props): Promise<PublicWrap | null> {
   const { username, year } = await params;
   const y = Number(year);
   if (!Number.isInteger(y)) return null;
-  const supabase = await createClient();
-  const { data } = await supabase.rpc("gw_get_wrap", { p_login: username, p_year: y });
+  const { data } = await createClient().rpc("gw_get_wrap", { p_login: username, p_year: y });
   return (data as PublicWrap | null) ?? null;
 }
 
@@ -26,7 +25,8 @@ export async function generateMetadata(props: Props): Promise<Metadata> {
   return {
     title: `${name}'s ${wrap.year}`,
     description: wrap.result.narrative.headline,
-    robots: wrap.published ? undefined : { index: false },
+    // Public at its link, but anyone can build a wrap for any username: keep them out of search results.
+    robots: { index: false },
   };
 }
 
@@ -38,13 +38,7 @@ export default async function WrapPage(props: Props) {
   const h = await headers();
   const url = `${h.get("x-forwarded-proto") ?? "http"}://${h.get("host")}/wrap/${wrap.login}/${wrap.year}`;
 
-  const outro = wrap.isOwner ? (
-    <OwnerOutro year={wrap.year} initialPublished={wrap.published} url={url} />
-  ) : (
-    <Link href="/" className="inline-flex rounded-[1.6cqw] bg-reel-accent px-[4cqw] py-[2.4cqw] text-[3.8cqw] font-semibold text-reel">
-      Make yours
-    </Link>
-  );
+  const outro = <ShareOutro url={url} />;
 
   return (
     <div className="mx-auto max-w-6xl px-5 py-10 md:py-14">
@@ -57,19 +51,15 @@ export default async function WrapPage(props: Props) {
             {name}&apos;s {wrap.year}
           </h1>
           <p className="mt-4 max-w-sm text-muted">{r.narrative.headline}</p>
-          {wrap.isOwner && (
-            <div className="mt-8 space-y-3">
-              <OwnerBar year={wrap.year} initialPublished={wrap.published} url={url} />
-              <p className="max-w-sm text-xs text-muted">
-                AI wrote these summaries from your pull requests and commits. Watch it through before you share it.
-              </p>
-            </div>
-          )}
-          {!wrap.isOwner && (
-            <Link href="/" className="mt-8 inline-flex rounded-[6px] bg-accent px-4 py-2 text-sm font-semibold text-white hover:bg-accent-strong">
-              Make yours
+          <div className="mt-8 space-y-3">
+            <ShareBar login={wrap.login} year={wrap.year} url={url} />
+            <p className="max-w-sm text-xs text-muted">
+              AI wrote these summaries from public pull requests and commits. Watch it through before you share it.
+            </p>
+            <Link href="/#start" className="inline-block text-sm font-medium text-accent hover:underline">
+              Make yours →
             </Link>
-          )}
+          </div>
         </div>
         <div className="col-span-12 md:col-span-5 md:col-start-7">
           <ReelPlayer

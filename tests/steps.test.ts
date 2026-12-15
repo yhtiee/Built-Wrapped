@@ -7,7 +7,6 @@ import { FallbackProvider, type ModelState } from "../supabase/functions/_shared
 import { prefilter } from "../supabase/functions/_shared/analysis/prefilter.ts";
 import { renderUnitForLLM } from "../supabase/functions/_shared/analysis/units.ts";
 import { buildSlides, isSensitiveFix } from "../supabase/functions/_shared/slides.ts";
-import { importKey, open, seal } from "../supabase/functions/_shared/crypto.ts";
 import type { RankedFeature, RankedProduct, RepoInfo, YearStats } from "../supabase/functions/_shared/types.ts";
 import { file, unit } from "./helpers.ts";
 
@@ -219,21 +218,5 @@ describe("fix-that-mattered guard", () => {
     });
     const s = slides.find((x) => x.type === "fix_that_mattered");
     expect(s && s.type === "fix_that_mattered" && s.feature.name).toBe("Fix payment retries");
-  });
-});
-
-describe("token encryption", () => {
-  const hex = "11".repeat(32);
-
-  it("round-trips and binds to the owner", async () => {
-    const key = await importKey(hex);
-    const sealed = await seal(key, "gho_secret", "user-1");
-    expect(sealed.ciphertext).not.toContain("gho_secret");
-    expect(await open(key, sealed, "user-1")).toBe("gho_secret");
-    await expect(open(key, sealed, "user-2")).rejects.toThrow();
-  });
-
-  it("rejects malformed keys", async () => {
-    await expect(importKey("abc")).rejects.toThrow("64 hex");
   });
 });

@@ -19,7 +19,7 @@ export default function DemoPage() {
           move on, hold to pause.
         </p>
         <Link
-          href="/auth/login"
+          href="/#start"
           className="mt-8 inline-flex rounded-[6px] bg-accent px-4 py-2 text-sm font-semibold text-white hover:bg-accent-strong"
         >
           Make yours
@@ -32,7 +32,7 @@ export default function DemoPage() {
           title={`${DEMO_PROFILE.name}'s 2026 (example)`}
           className="mx-auto w-full max-w-[min(400px,calc((100dvh-12rem)*0.5625))]"
           outroFooter={
-            <Link href="/auth/login" className="inline-flex rounded-[6px] bg-reel-accent px-[4cqw] py-[2.4cqw] text-[3.8cqw] font-semibold text-reel">
+            <Link href="/#start" className="inline-flex rounded-[6px] bg-reel-accent px-[4cqw] py-[2.4cqw] text-[3.8cqw] font-semibold text-reel">
               Make yours
             </Link>
           }

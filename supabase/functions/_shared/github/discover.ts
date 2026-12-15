@@ -39,6 +39,14 @@ export interface PRNode {
 
 const REPO_FIELDS = `nameWithOwner isPrivate isFork stargazerCount owner { login }`;
 
+/** No GitHub user with that login (organizations count as not found: wraps are for people). */
+export class GitHubUserNotFoundError extends Error {
+  constructor(readonly login: string) {
+    super(`GitHub user "${login}" not found`);
+    this.name = "GitHubUserNotFoundError";
+  }
+}
+
 export async function discover(gh: GitHubClient, login: string, year: number): Promise<Discovery> {
   const from = `${year}-01-01T00:00:00Z`;
   const to = `${year}-12-31T23:59:59Z`;
@@ -61,7 +69,7 @@ export async function discover(gh: GitHubClient, login: string, year: number): P
     { login, from, to },
   );
   const user = data?.user;
-  if (!user) throw new Error(`GitHub user "${login}" not found`);
+  if (!user) throw new GitHubUserNotFoundError(login);
   const cc = user.contributionsCollection;
 
   const byRepo = new Map<string, RepoContribution>();

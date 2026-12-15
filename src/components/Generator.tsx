@@ -3,15 +3,25 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
-import { getMyWrap, startWrap } from "@/app/generate/actions";
+import { getWrapStatus, startWrap } from "@/app/generate/actions";
 import { LiveStage } from "@/components/generate/LiveStage";
 import { Scene, type SceneMode } from "@/components/generate/scenes";
-import { STAGES, stageIndex, stageOfProgress, type MyWrap } from "@/lib/wrap";
+import { STAGES, stageIndex, stageOfProgress, type WrapState } from "@/lib/wrap";
 
-export function Generator({ year, initial, initialError }: { year: number; initial: MyWrap | null; initialError: string | null }) {
+export function Generator({
+  login,
+  year,
+  initial,
+  initialError,
+}: {
+  login: string;
+  year: number;
+  initial: WrapState | null;
+  initialError: string | null;
+}) {
   const router = useRouter();
   const supabase = useRef(createClient()).current;
-  const [wrap, setWrap] = useState<MyWrap | null>(initial);
+  const [wrap, setWrap] = useState<WrapState | null>(initial);
   const [error, setError] = useState<string | null>(initialError);
   const [starting, setStarting] = useState(false);
   // Set only in the browser: if this never appears, the page's JavaScript isn't running.
@@ -19,7 +29,7 @@ export function Generator({ year, initial, initialError }: { year: number; initi
 
   const refresh = useCallback(async () => {
     try {
-      const r = await getMyWrap(year);
+      const r = await getWrapStatus(login, year);
       if (r.wrap) setWrap(r.wrap);
       setError(r.error);
       setCheckedAt(new Date().toLocaleTimeString());
@@ -27,11 +37,11 @@ export function Generator({ year, initial, initialError }: { year: number; initi
       console.error("[generate] refresh failed", e);
       setError("Lost connection to the server; retrying…");
     }
-  }, [year]);
+  }, [login, year]);
 
   const restart = async () => {
     setStarting(true);
-    const r = await startWrap(year, true);
+    const r = await startWrap(login, year, true);
     setWrap(r.wrap);
     setError(r.error);
     setStarting(false);
@@ -48,7 +58,7 @@ export function Generator({ year, initial, initialError }: { year: number; initi
       .on(
         "postgres_changes",
         { event: "UPDATE", schema: "github-wrap", table: "wraps", filter: `id=eq.${wrap.id}` },
-        (payload) => setWrap((w) => (w ? { ...w, ...(payload.new as Partial<MyWrap>) } : w)),
+        (payload) => setWrap((w) => (w ? { ...w, ...(payload.new as Partial<WrapState>) } : w)),
       )
       .subscribe();
     return () => {

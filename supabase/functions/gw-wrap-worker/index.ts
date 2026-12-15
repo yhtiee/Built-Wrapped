@@ -1,15 +1,16 @@
 // Queue worker: takes jobs from pgmq "gw_wrap_jobs" and runs one pipeline step per job.
 // Called by pg_cron (every 10s, only when a job is due) and by gw_enqueue_wrap, with the
 // x-worker-secret header that only the database knows. Deploy with --no-verify-jwt.
+// Reads public GitHub data with the server's token (GW_GITHUB_SERVER_TOKEN): there is no sign-in.
 
 import postgres from "postgres";
 import { GitHubClient, GitHubError, GitHubRateLimitError } from "../_shared/github/client.ts";
+import { GitHubUserNotFoundError } from "../_shared/github/discover.ts";
 import { createLLM } from "../_shared/llm/factory.ts";
 import { LLMAuthError, LLMQuotaError } from "../_shared/llm/provider.ts";
 import { runStep } from "../_shared/steps.ts";
 import { initialState, type Job } from "../_shared/store.ts";
 import { PgKVCache, PgModelState, PgWrapStore, type Sql } from "../_shared/pg.ts";
-import { importKey, open } from "../_shared/crypto.ts";
 import { safeEqual, stripPrefix } from "../_shared/edge.ts";
 
 const QUEUE = "gw_wrap_jobs";
@@ -57,8 +58,8 @@ Deno.serve(async (req) => {
 
 async function handle(msg: Message) {
   const job = msg.message;
-  const [wrap] = await sql<{ user_id: string; login: string; year: number; run_id: string; status: string }>`
-    select user_id, login, year, run_id, status from "github-wrap".wraps where id = ${job.wrapId}`;
+  const [wrap] = await sql<{ login: string; year: number; run_id: string; status: string }>`
+    select login, year, run_id, status from "github-wrap".wraps where id = ${job.wrapId}`;
   // Superseded by a newer run, deleted, or already finished.
   if (!wrap || wrap.run_id !== job.runId || wrap.status === "ready" || wrap.status === "failed") {
     await sql`select pgmq.delete(${QUEUE}, ${msg.msg_id}::bigint)`;
@@ -71,12 +72,8 @@ async function handle(msg: Message) {
   }
 
   try {
-    const token = await githubToken(wrap.user_id);
-    if (!token) {
-      await fail(job, "Your GitHub connection is missing. Sign in with GitHub again.");
-      await sql`select pgmq.delete(${QUEUE}, ${msg.msg_id}::bigint)`;
-      return;
-    }
+    const token = Deno.env.get("GW_GITHUB_SERVER_TOKEN");
+    if (!token) throw new Error("GW_GITHUB_SERVER_TOKEN is not set");
     const gh = new GitHubClient({ token, userAgent: "github-wrap-worker", maxWaitMs: 20_000 });
     const llm = createLLM(stripPrefix(Deno.env.toObject()), undefined, (m) => console.log(`[llm] ${m}`), {
       maxWaitMs: 20_000,
@@ -93,7 +90,10 @@ async function handle(msg: Message) {
     await sql`select pgmq.delete(${QUEUE}, ${msg.msg_id}::bigint)`;
   } catch (e) {
     console.error(`[worker] ${job.wrapId} ${job.step}:${job.cursor ?? ""}`, e);
-    if (e instanceof LLMQuotaError && e.daily) {
+    if (e instanceof GitHubUserNotFoundError) {
+      await fail(job, `There's no GitHub user named @${e.login}. Organizations can't have a wrap.`);
+      await sql`select pgmq.delete(${QUEUE}, ${msg.msg_id}::bigint)`;
+    } else if (e instanceof LLMQuotaError && e.daily) {
       await fail(job, "The AI models have used up today's free quota. Try again tomorrow; finished work is kept.");
       await sql`select pgmq.delete(${QUEUE}, ${msg.msg_id}::bigint)`;
     } else if (e instanceof LLMAuthError) {
@@ -102,21 +102,13 @@ async function handle(msg: Message) {
     } else if (e instanceof GitHubRateLimitError) {
       await sql`select pgmq.set_vt(${QUEUE}, ${msg.msg_id}::bigint, ${Math.ceil(e.retryAfterMs / 1000)}::int)`;
     } else if (e instanceof GitHubError && e.status === 401) {
-      await fail(job, "GitHub no longer accepts your sign-in. Sign in with GitHub again.");
+      await fail(job, "Built couldn't reach GitHub. We're on it; please try again later.");
       await sql`select pgmq.delete(${QUEUE}, ${msg.msg_id}::bigint)`;
     } else {
       // Retry soon; after MAX_READS attempts the wrap is failed above.
       await sql`select pgmq.set_vt(${QUEUE}, ${msg.msg_id}::bigint, 30)`;
     }
   }
-}
-
-async function githubToken(userId: string): Promise<string | null> {
-  const [row] = await sql<{ ciphertext: string; iv: string }>`
-    select ciphertext, iv from "github-wrap".github_tokens where user_id = ${userId}`;
-  if (!row) return null;
-  const key = await importKey(Deno.env.get("GW_TOKEN_ENCRYPTION_KEY") ?? "");
-  return open(key, row, userId);
 }
 
 async function fail(job: { wrapId: string; runId: string }, error: string) {

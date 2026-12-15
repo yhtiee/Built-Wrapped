@@ -1,6 +1,6 @@
 import { Scene, type SceneMode } from "@/components/generate/scenes";
 import { sceneData, STAGES, type StageStatus } from "@/lib/wrap";
-import type { MyWrap } from "@/lib/wrap";
+import type { WrapState } from "@/lib/wrap";
 
 /** The large panel on the generate page: the current step's scene, its live message and progress. */
 export function LiveStage({
@@ -15,7 +15,7 @@ export function LiveStage({
   status: StageStatus;
   mode: SceneMode;
   tone?: "running" | "ready" | "failed";
-  progress?: MyWrap["progress"];
+  progress?: WrapState["progress"];
   title: string;
   message: string;
   checkedAt: string | null;

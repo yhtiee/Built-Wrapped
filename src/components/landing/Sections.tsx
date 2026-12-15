@@ -1,11 +1,9 @@
 import Link from "next/link";
-import { ConnectButton } from "@/components/ConnectButton";
+import { StartForm } from "@/components/StartForm";
 import {
   CheckArt,
   ConnectArt,
-  DeleteArt,
   NextBlockArt,
-  PrivateArt,
   PublicOnlyArt,
   ReadArt,
   ReadOnlyArt,
@@ -51,7 +49,7 @@ export function DemoReel() {
 }
 
 const STEPS = [
-  { Art: ConnectArt, title: "Connect GitHub", body: "Sign in with GitHub. Built asks for read-only access to your public profile, nothing else." },
+  { Art: ConnectArt, title: "Type a username", body: "Any GitHub username. No sign-in, no access to grant: Built only reads what is already public." },
   {
     Art: ReadArt,
     title: "Built reads the work",
@@ -84,14 +82,17 @@ export function HowItWorks() {
 
 const NOTES = [
   { Art: PublicOnlyArt, title: "Public repositories only", body: "Private code is never read, even if you have access to it." },
-  { Art: ReadOnlyArt, title: "Read-only", body: "Built can look at your public work. It can't push, comment, star or change anything." },
+  { Art: ReadOnlyArt, title: "Read-only", body: "Built never touches your account. It can't push, comment, star or change anything." },
   {
     Art: CheckArt,
     title: "AI writes the summaries",
     body: "A language model reads your changes and names what you built. It is usually right; watch it through before you share.",
   },
-  { Art: PrivateArt, title: "Private until you publish", body: "Only you can see your wrap. Publishing gives it a link; unpublish any time." },
-  { Art: DeleteArt, title: "Delete it whenever", body: "Remove your wrap and everything Built stored about you from the account menu." },
+  {
+    Art: ReelArt,
+    title: "Public by design",
+    body: "A wrap is made from public data, so every finished wrap is public at its link, like the profile it came from.",
+  },
 ];
 
 export function ThingsToNote() {
@@ -99,10 +100,10 @@ export function ThingsToNote() {
     <section className="border-t border-line bg-subtle/60">
       <div className="mx-auto max-w-6xl px-5 py-20 md:py-28">
         <SectionHead n="02" eyebrow="Things to note" title="What Built reads, and what it never touches." />
-        {/* Five notes: three, then two, each centred under the heading. */}
+        {/* Four notes: two by two, then one row on wide screens. */}
         <ul className="mt-14 flex flex-wrap justify-center gap-y-12 text-center md:mt-16">
           {NOTES.map(({ Art, title, body }) => (
-            <li key={title} className="w-full px-6 sm:w-1/2 lg:w-1/3">
+            <li key={title} className="w-full px-6 sm:w-1/2 lg:w-1/4">
               <Art className="mx-auto h-24 w-auto" />
               <h3 className="mt-5 font-semibold">{title}</h3>
               <p className="mx-auto mt-1.5 max-w-[34ch] text-balance text-[15px] leading-relaxed text-muted">{body}</p>
@@ -117,26 +118,17 @@ export function ThingsToNote() {
   );
 }
 
-export function FinalCall({ signedIn }: { signedIn: boolean }) {
+export function FinalCall() {
   return (
     <section className="mx-auto max-w-6xl px-5 py-24 text-center md:py-32">
       <NextBlockArt className="mx-auto h-32 w-auto" />
       <h2 className="mx-auto mt-10 max-w-[16ch] text-balance text-[clamp(2.25rem,5vw,3.75rem)] font-semibold leading-[1] tracking-[-0.04em]">
         Your year is already in your commits. Let&apos;s read it.
       </h2>
-      <div className="mt-10">
-        {signedIn ? (
-          <Link
-            href="/generate"
-            className="inline-flex h-10 items-center rounded-[6px] bg-accent px-5 text-sm font-semibold text-white hover:bg-accent-strong"
-          >
-            Go to your wrap
-          </Link>
-        ) : (
-          <ConnectButton className="h-10 px-5" />
-        )}
+      <div className="mx-auto mt-10 max-w-md">
+        <StartForm preview={false} />
       </div>
-      <p className="mt-4 text-xs text-muted">Read-only. Public repositories only.</p>
+      <p className="text-xs text-muted">No sign-in. Public repositories only.</p>
     </section>
   );
 }

@@ -2,39 +2,23 @@
 -- public.gw_* RPCs for the web app (so the schema never has to be exposed to the Data API).
 -- Applied with `supabase db query --remote=<ref> -f` (not `db push`: the project's migration history
 -- belongs to another app). Idempotent: safe to re-run.
+--
+-- There is no sign-in: a wrap is built from public GitHub data for any username, keyed by (login, year),
+-- and every finished wrap is public. The worker reads GitHub with the server token (GW_GITHUB_SERVER_TOKEN).
 
 create extension if not exists pgmq;
 
 create schema if not exists "github-wrap";
-revoke all on schema "github-wrap" from public, anon;
--- Signed-in users need schema usage only for Realtime on their own wrap row (RLS-checked).
-grant usage on schema "github-wrap" to authenticated;
+revoke all on schema "github-wrap" from public;
+-- Schema usage only for Realtime on the wraps table (column grants and RLS below limit what is visible).
+grant usage on schema "github-wrap" to anon, authenticated;
 
 -- ---------------------------------------------------------------------------
 -- Tables
 
-create table if not exists "github-wrap".profiles (
-  user_id uuid primary key references auth.users (id) on delete cascade,
-  github_id bigint not null unique,
-  login extensions.citext not null unique,
-  name text,
-  avatar_url text,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
-);
-
--- Encrypted (AES-GCM) GitHub OAuth tokens. Only the Edge Functions (direct DB connection) read these.
-create table if not exists "github-wrap".github_tokens (
-  user_id uuid primary key references auth.users (id) on delete cascade,
-  ciphertext text not null,
-  iv text not null,
-  updated_at timestamptz not null default now()
-);
-
--- One wrap per user and year. Kept small: it's in the Realtime publication and every update is broadcast.
+-- One wrap per GitHub login and year. Kept small: it's in the Realtime publication and every update is broadcast.
 create table if not exists "github-wrap".wraps (
   id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users (id) on delete cascade,
   login extensions.citext not null,
   year int not null,
   run_id uuid not null default gen_random_uuid(),
@@ -43,13 +27,12 @@ create table if not exists "github-wrap".wraps (
   ),
   progress jsonb not null default '{}'::jsonb,
   error text,
-  published boolean not null default false,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
-  finished_at timestamptz,
-  unique (user_id, year)
+  finished_at timestamptz
 );
-create index if not exists wraps_login_year on "github-wrap".wraps (login, year);
+create unique index if not exists wraps_login_year_key on "github-wrap".wraps (login, year);
+create index if not exists wraps_active on "github-wrap".wraps (updated_at) where status not in ('ready', 'failed');
 
 -- The heavy parts of a wrap: pipeline scratch state and the final result.
 create table if not exists "github-wrap".wrap_data (
@@ -74,7 +57,7 @@ create table if not exists "github-wrap".work_units (
 );
 create index if not exists work_units_order on "github-wrap".work_units (wrap_id, seq);
 
--- LLM result cache shared by all users (keys are hashes of the exact prompt).
+-- LLM result cache shared by all wraps (keys are hashes of the exact prompt).
 create table if not exists "github-wrap".kv_cache (
   key text primary key,
   value jsonb not null,
@@ -115,23 +98,23 @@ values ('worker_secret', encode(extensions.gen_random_bytes(32), 'hex'))
 on conflict (key) do nothing;
 
 -- ---------------------------------------------------------------------------
--- Access: RLS everywhere; only the owner may read their wrap row (for Realtime). Everything else goes
+-- Access: RLS everywhere. Anyone may read a wrap's status columns (for Realtime); everything else goes
 -- through the definer RPCs below or the Edge Functions' direct connection.
 
 do $$
 declare t text;
 begin
-  foreach t in array array['profiles','github_tokens','wraps','wrap_data','work_units','kv_cache','llm_model_state','app_config','worker_lease','rate_limits'] loop
+  foreach t in array array['wraps','wrap_data','work_units','kv_cache','llm_model_state','app_config','worker_lease','rate_limits'] loop
     execute format('alter table "github-wrap".%I enable row level security', t);
     execute format('revoke all on "github-wrap".%I from public, anon, authenticated', t);
   end loop;
 end $$;
 
-grant select (id, user_id, login, year, status, progress, error, published, updated_at, finished_at)
-  on "github-wrap".wraps to authenticated;
-drop policy if exists "owner reads own wraps" on "github-wrap".wraps;
-create policy "owner reads own wraps" on "github-wrap".wraps
-  for select to authenticated using (user_id = (select auth.uid()));
+grant select (id, login, year, status, progress, error, updated_at, finished_at)
+  on "github-wrap".wraps to anon, authenticated;
+drop policy if exists "anyone reads wraps" on "github-wrap".wraps;
+create policy "anyone reads wraps" on "github-wrap".wraps
+  for select to anon, authenticated using (true);
 
 do $$
 begin
@@ -177,45 +160,59 @@ select cron.unschedule('gw-wrap-worker') where exists (select 1 from cron.job wh
 select cron.schedule('gw-wrap-worker', '10 seconds', $$select "github-wrap".kick_worker()$$);
 
 -- ---------------------------------------------------------------------------
--- RPCs for the web app (public schema, gw_ prefix, security definer)
+-- RPCs for the web app (public schema, gw_ prefix, security definer). No sign-in: callable by anon.
+-- Logins compare with citext's operator(extensions.=): with an empty search_path a plain = falls back
+-- to case-sensitive text equality.
 
--- Start (or restart) the signed-in user's wrap for a year. Returns the wrap id.
-create or replace function public.gw_enqueue_wrap(p_year int, p_force boolean default false)
+-- Start (or restart) the wrap for a GitHub login and year. Returns the wrap id.
+-- Anyone can call this, so it guards the shared free-tier quota: a finished wrap is only rebuilt when
+-- asked (and not within 10 minutes of finishing), and new runs are refused while the queue is full.
+create or replace function public.gw_enqueue_wrap(p_login text, p_year int, p_force boolean default false)
 returns uuid
 language plpgsql
 security definer
 set search_path = ''
 as $$
 declare
-  v_uid uuid := auth.uid();
-  v_login extensions.citext;
+  v_login extensions.citext := btrim(coalesce(p_login, ''));
   v_wrap "github-wrap".wraps;
   v_run uuid := gen_random_uuid();
 begin
-  if v_uid is null then raise exception 'Sign in first' using errcode = '28000'; end if;
-  if p_year < 2008 or p_year > extract(year from now())::int then raise exception 'Invalid year' using errcode = '22023'; end if;
-  select login into v_login from "github-wrap".profiles where user_id = v_uid;
-  if v_login is null or not exists (select 1 from "github-wrap".github_tokens where user_id = v_uid) then
-    raise exception 'Connect GitHub first' using errcode = 'P0001';
+  if v_login::text !~* '^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}$' then
+    raise exception 'That isn''t a valid GitHub username' using errcode = '22023';
   end if;
+  if p_year < 2008 or p_year > extract(year from now())::int then raise exception 'Invalid year' using errcode = '22023'; end if;
 
-  select * into v_wrap from "github-wrap".wraps where user_id = v_uid and year = p_year for update;
+  select * into v_wrap from "github-wrap".wraps where login operator(extensions.=) v_login and year = p_year for update;
   if found then
     -- Already running (and not stuck): keep it. Already done: keep it unless forced.
     if v_wrap.status not in ('ready', 'failed') and v_wrap.updated_at > now() - interval '15 minutes' then return v_wrap.id; end if;
     if v_wrap.status = 'ready' and not p_force then return v_wrap.id; end if;
     -- Rate limit re-runs.
     if v_wrap.status = 'ready' and v_wrap.finished_at > now() - interval '10 minutes' then return v_wrap.id; end if;
+  end if;
+
+  if (select count(*) from "github-wrap".wraps
+      where status not in ('ready', 'failed') and updated_at > now() - interval '15 minutes') >= 20 then
+    raise exception 'Built is busy right now. Try again in a few minutes.' using errcode = 'P0001';
+  end if;
+
+  if v_wrap.id is not null then
     update "github-wrap".wraps
-      set run_id = v_run, status = 'queued', login = v_login, error = null, updated_at = now(), finished_at = null,
+      set run_id = v_run, status = 'queued', error = null, updated_at = now(), finished_at = null,
           progress = jsonb_build_object('stage', 'queued', 'message', 'Waiting for a worker…')
       where id = v_wrap.id;
     delete from "github-wrap".work_units where wrap_id = v_wrap.id;
     update "github-wrap".wrap_data set state = null, updated_at = now() where wrap_id = v_wrap.id;
   else
-    insert into "github-wrap".wraps (user_id, login, year, run_id, progress)
-      values (v_uid, v_login, p_year, v_run, jsonb_build_object('stage', 'queued', 'message', 'Waiting for a worker…'))
+    insert into "github-wrap".wraps (login, year, run_id, progress)
+      values (v_login, p_year, v_run, jsonb_build_object('stage', 'queued', 'message', 'Waiting for a worker…'))
+      on conflict (login, year) do nothing
       returning * into v_wrap;
+    -- Someone else started it a moment ago.
+    if v_wrap.id is null then
+      return (select id from "github-wrap".wraps where login operator(extensions.=) v_login and year = p_year);
+    end if;
     insert into "github-wrap".wrap_data (wrap_id) values (v_wrap.id);
   end if;
 
@@ -224,8 +221,8 @@ begin
   return v_wrap.id;
 end $$;
 
--- The signed-in user's wrap for a year (status only), or null.
-create or replace function public.gw_my_wrap(p_year int)
+-- A wrap's status for a login and year, or null.
+create or replace function public.gw_wrap_status(p_login text, p_year int)
 returns jsonb
 language sql
 stable
@@ -234,14 +231,14 @@ set search_path = ''
 as $$
   select jsonb_build_object(
     'id', w.id, 'login', w.login, 'year', w.year, 'status', w.status, 'progress', w.progress,
-    'error', w.error, 'published', w.published, 'updatedAt', w.updated_at, 'finishedAt', w.finished_at,
+    'error', w.error, 'updatedAt', w.updated_at, 'finishedAt', w.finished_at,
     'hasResult', d.result is not null
   )
   from "github-wrap".wraps w left join "github-wrap".wrap_data d on d.wrap_id = w.id
-  where w.user_id = auth.uid() and w.year = p_year;
+  where w.login operator(extensions.=) p_login::extensions.citext and w.year = p_year;
 $$;
 
--- A wrap by login and year: anyone if published, otherwise only its owner.
+-- A finished wrap by login and year (every finished wrap is public).
 create or replace function public.gw_get_wrap(p_login text, p_year int)
 returns jsonb
 language sql
@@ -250,31 +247,15 @@ security definer
 set search_path = ''
 as $$
   select jsonb_build_object(
-    'id', w.id, 'login', w.login, 'year', w.year, 'status', w.status, 'published', w.published,
-    'isOwner', w.user_id is not distinct from auth.uid(), 'finishedAt', w.finished_at, 'result', d.result
+    'id', w.id, 'login', w.login, 'year', w.year, 'status', w.status, 'finishedAt', w.finished_at, 'result', d.result
   )
   from "github-wrap".wraps w join "github-wrap".wrap_data d on d.wrap_id = w.id
-  where w.login = p_login::extensions.citext and w.year = p_year and d.result is not null
-    and (w.published or w.user_id = auth.uid());
+  where w.login operator(extensions.=) p_login::extensions.citext and w.year = p_year and d.result is not null;
 $$;
 
-create or replace function public.gw_set_published(p_year int, p_published boolean)
-returns boolean
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  update "github-wrap".wraps set published = p_published, updated_at = now()
-    where user_id = auth.uid() and year = p_year and status = 'ready';
-  return found;
-end $$;
-
-revoke all on function public.gw_enqueue_wrap(int, boolean) from public, anon;
-revoke all on function public.gw_my_wrap(int) from public, anon;
-revoke all on function public.gw_set_published(int, boolean) from public, anon;
+revoke all on function public.gw_enqueue_wrap(text, int, boolean) from public;
+revoke all on function public.gw_wrap_status(text, int) from public;
 revoke all on function public.gw_get_wrap(text, int) from public;
-grant execute on function public.gw_enqueue_wrap(int, boolean) to authenticated;
-grant execute on function public.gw_my_wrap(int) to authenticated;
-grant execute on function public.gw_set_published(int, boolean) to authenticated;
+grant execute on function public.gw_enqueue_wrap(text, int, boolean) to anon, authenticated;
+grant execute on function public.gw_wrap_status(text, int) to anon, authenticated;
 grant execute on function public.gw_get_wrap(text, int) to anon, authenticated;

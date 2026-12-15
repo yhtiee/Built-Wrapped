@@ -8,7 +8,7 @@ export default function NotFound() {
       </div>
       <h1 className="mt-8 text-4xl font-semibold tracking-[-0.03em]">Nothing was built here.</h1>
       <p className="mt-4 max-w-md leading-relaxed text-muted">
-        The link may be wrong, or the wrap hasn&apos;t been published by its owner yet.
+        The link may be wrong, or nobody has built this wrap yet.
       </p>
       <div className="mt-8 flex gap-3 text-sm">
         <Link href="/" className="rounded-[6px] bg-accent px-4 py-2 font-semibold text-white hover:bg-accent-strong">

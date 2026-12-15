@@ -1,4 +1,4 @@
-# GitHub Wrapped: what you *built*
+# Built Wrapped: what you *built*
 
 A year-in-review that shows the features you shipped, not your commit counts.
 
